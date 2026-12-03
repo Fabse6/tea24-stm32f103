@@ -5,46 +5,58 @@
 
 set(ROLLLADEN_TARGET rollladen)
 
-add_executable(${ROLLLADEN_TARGET}
-    src/main.cpp
-    src/board.cpp
-    src/eingaben.cpp
-    src/rollladen.cpp
-    ${CMAKE_SOURCE_DIR}/src/startup_stm32f103rb.c
-    ${CMAKE_SOURCE_DIR}/src/syscalls.c
-)
+# Baut eine Firmware-Variante aus denselben Quellen. Weitere Argumente sind
+# Präprozessor-Definitionen für genau diese Variante.
+function(rollladen_firmware NAME)
+    add_executable(${NAME}
+        src/main.cpp
+        src/board.cpp
+        src/eingaben.cpp
+        src/rollladen.cpp
+        ${CMAKE_SOURCE_DIR}/src/startup_stm32f103rb.c
+        ${CMAKE_SOURCE_DIR}/src/syscalls.c
+    )
 
-target_include_directories(${ROLLLADEN_TARGET} PRIVATE ${LIBOPENCM3_DIR}/include)
-target_compile_definitions(${ROLLLADEN_TARGET} PRIVATE STM32F1)
+    target_include_directories(${NAME} PRIVATE ${LIBOPENCM3_DIR}/include)
+    target_compile_definitions(${NAME} PRIVATE STM32F1 ${ARGN})
 
-target_compile_options(${ROLLLADEN_TARGET}
-    PRIVATE
-        -mcpu=cortex-m3
-        -mthumb
-        -ffunction-sections
-        -fdata-sections
-        -fno-common
-        -Wall
-        -Wextra
-        -Wpedantic
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-threadsafe-statics>
-)
+    target_compile_options(${NAME}
+        PRIVATE
+            -mcpu=cortex-m3
+            -mthumb
+            -ffunction-sections
+            -fdata-sections
+            -fno-common
+            -Wall
+            -Wextra
+            -Wpedantic
+            $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+            $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+            $<$<COMPILE_LANGUAGE:CXX>:-fno-threadsafe-statics>
+    )
 
-target_link_options(${ROLLLADEN_TARGET}
-    PRIVATE
-        -mcpu=cortex-m3
-        -mthumb
-        -T${LINKER_SCRIPT}
-        -Wl,--gc-sections
-        -Wl,-Map=${ROLLLADEN_TARGET}.map
-        -Wl,--print-memory-usage
-        --specs=nosys.specs
-)
+    target_link_options(${NAME}
+        PRIVATE
+            -mcpu=cortex-m3
+            -mthumb
+            -T${LINKER_SCRIPT}
+            -Wl,--gc-sections
+            -Wl,-Map=${NAME}.map
+            -Wl,--print-memory-usage
+            --specs=nosys.specs
+    )
 
-target_link_libraries(${ROLLLADEN_TARGET} PRIVATE ${LIBOPENCM3_LIBRARY})
-add_dependencies(${ROLLLADEN_TARGET} libopencm3_build)
+    target_link_libraries(${NAME} PRIVATE ${LIBOPENCM3_LIBRARY})
+    add_dependencies(${NAME} libopencm3_build)
+endfunction()
+
+rollladen_firmware(${ROLLLADEN_TARGET})
+
+# Musterlösung Teil 3.5: dieselbe Firmware OHNE nullptr-Prüfung vor dem
+# Aufruf der Aktion. Nur zum Ausprobieren in Renode und GDB:
+#   cmake --build --preset debug --target rollladen_ohne_pruefung
+rollladen_firmware(rollladen_ohne_pruefung ROLLLADEN_OHNE_NULLPTR_PRUEFUNG)
+set_target_properties(rollladen_ohne_pruefung PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
 # ---------------------------------------------------------------------------
 # Tests (ausführen mit: ctest --test-dir build/debug --output-on-failure)

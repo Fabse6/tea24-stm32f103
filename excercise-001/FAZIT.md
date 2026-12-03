@@ -915,3 +915,154 @@ Für eine Firmware mit genau einer Hardware ist Variante 1 die übliche
 Wahl. Das Muster heißt **Dependency Inversion**: Nicht die Logik hängt
 von der Hardware ab, sondern beide von einer Schnittstelle, die der Logik
 gehört.
+
+### 3.5 NULL ausprobieren
+
+Demo: [demo/teil3_5.resc](demo/teil3_5.resc) und [demo/teil3_5.gdb](demo/teil3_5.gdb)
+
+Damit die Lösung im Code die Prüfung behalten kann, gibt es die Variante
+ohne Prüfung als eigenes CMake-Target. Es baut dieselben Quellen mit
+`-DROLLLADEN_OHNE_NULLPTR_PRUEFUNG`:
+
+```cpp
+#ifndef ROLLLADEN_OHNE_NULLPTR_PRUEFUNG
+    if (zelle.aktion != nullptr) {
+        zelle.aktion(); // Aufruf über den Funktionszeiger
+    }
+#else
+    zelle.aktion();
+#endif
+```
+
+```sh
+# Terminal 1
+cmake --build --preset debug --target rollladen_ohne_pruefung
+renode --disable-xwt --console excercise-001/demo/teil3_5.resc
+# Terminal 2
+gdb-multiarch -x excercise-001/demo/teil3_5.gdb build/debug/excercise-001/rollladen_ohne_pruefung
+```
+
+Das GDB-Skript drückt die Taster selbst (`monitor sysbus.gpioPortC.… Press`):
+erst „ES unten“ (Fährt runter → Unten, Aktion `motor_aus`, alles gut), dann
+„Taste runter“ im Zustand Unten. Diese Zelle ist ignoriert:
+
+```text
+Breakpoint 2, rollladen_naechster_zustand (aktuell=ZUSTAND_UNTEN, ereignis=EREIGNIS_TASTE_RUNTER) at .../rollladen.cpp:105
+(gdb) print uebergangstabelle[aktuell][ereignis]
+$6 = {folgezustand = ZUSTAND_UNTEN, aktion = 0x0}
+```
+
+**Wo bleibt der Prozessor stehen?**
+
+```text
+Breakpoint 3, Default_Handler () at .../src/startup_stm32f103rb.c:162
+(gdb) info registers pc
+pc             0x80006b4           0x80006b4 <Default_Handler>
+(gdb) bt
+#0  Default_Handler () at .../src/startup_stm32f103rb.c:162
+#1  <signal handler called>
+#2  0x00000000 in ?? ()
+Backtrace stopped: previous frame identical to this frame (corrupt stack?)
+```
+
+Im **`Default_Handler`**, genauer in seiner Endlosschleife
+`while (1) {}`. Der Breakpoint steht auf `HardFault_Handler`, GDB zeigt aber
+`Default_Handler`: Das ist dieselbe Adresse, denn `HardFault_Handler` ist
+in `startup_stm32f103rb.c` nur ein `weak`-Alias. Aus demselben Grund
+nennt `info symbol $pc` irgendeinen der Aliase (hier
+`WWDG_IRQHandler`). Welche Exception es wirklich war, steht in `xPSR`:
+
+```text
+(gdb) print $xpsr & 0x1ff
+$7 = 3                       <- Exception 3 = HardFault
+```
+
+Ohne Debugger sieht man davon nichts: Die Firmware hängt still, keine
+UART-Meldung mehr, die Relais bleiben, wie sie waren. Bei einer echten
+Anlage wäre das gefährlich, falls gerade ein Motor läuft.
+
+**Welche Zeile im Backtrace verrät den Sprung an die Adresse 0?**
+
+```text
+#2  0x00000000 in ?? ()
+```
+
+direkt unter `#1 <signal handler called>`. `<signal handler called>` ist
+GDBs Name für „hier hat der Prozessor eine Exception angenommen“. Die
+Zeile darunter ist der Ort, an dem das Programm unterbrochen wurde:
+Adresse `0x00000000`, wo keine Funktion liegt (`?? ()`). Weiter zurück kann
+GDB nicht, weil an Adresse 0 keine Debug-Information für einen Stack-Frame
+existiert, daher `corrupt stack?`.
+
+**Wer hat dorthin gesprungen?** Das verrät der Exception-Frame, den der
+Prozessor beim Eintritt in den Handler auf den Stack gelegt hat (acht
+Register: r0–r3, r12, lr, pc, xPSR):
+
+```text
+(gdb) x/8wx $sp
+0x20004fa8:  0x00000001  0x00000001  0x08000c8c  0x00000000
+0x20004fb8:  0x00000004  0x08000613  0x08000610  0x01000000
+                          └ lr ────┘  └ pc ────┘
+(gdb) info line *(0x08000613 & ~1)
+Line 119 of ".../rollladen.cpp" starts at address 0x8000612 ...
+```
+
+Das gesicherte **LR** `0x0800_0613` ist die Rücksprungadresse des `blx`,
+also die Stelle direkt nach `zelle.aktion();` in Zeile 119. Der Aufruf
+über den leeren Zeiger ist damit eindeutig gefunden:
+
+```text
+ 800060e:  ldr  r3, [r3, #4]   ; aktion aus der Zelle laden -> 0x00000000
+ 8000610:  blx  r3             ; Sprung an 0, Bit 0 = 0
+```
+
+**Warum ein Fault?** Die Fault-Statusregister sagen es genau:
+
+```text
+CFSR = 0x00020000   Bit 17 INVSTATE (UsageFault): ungültiger Prozessorzustand
+HFSR = 0x40000000   Bit 30 FORCED: zum HardFault eskaliert
+```
+
+- `blx r3` mit `r3 = 0` springt an Adresse 0 und übernimmt Bit 0 als
+  Thumb-Bit. Bit 0 ist **0**, der Prozessor soll also in den ARM-Zustand
+  wechseln. Den gibt es auf dem Cortex-M3 nicht, deshalb **INVSTATE**.
+  Genau das ist der Fall aus „Das Thumb-Bit“ in der README.
+- Der **UsageFault** ist nach dem Reset nicht eingeschaltet
+  (`SCB->SHCSR`), deshalb wird er zum **HardFault** hochgestuft (FORCED).
+- Selbst _mit_ Thumb-Bit ginge es schief: An Adresse 0 liegt keine
+  Funktion, sondern (auf dem echten STM32) ein Abbild der Vektortabelle,
+  also der Startwert des Stackpointers `0x2000_5000` und die Adresse des
+  `Reset_Handler`. Der Prozessor würde diese Daten als Befehle ausführen.
+
+> **Renode und echte Hardware unterscheiden sich hier in zwei Details:**
+>
+> - Der gesicherte **PC** ist in Renode `0x0800_0610`, also der `blx`
+>   selbst. Auf dem echten Cortex-M3 wird der Sprung noch ausgeführt, der
+>   Fault kommt erst beim Holen des ersten Befehls an der Zieladresse,
+>   der gesicherte PC ist dann `0x0000_0000`. Das LR zeigt in beiden
+>   Fällen auf den Aufrufer, deshalb ist es die verlässlichere Spur.
+> - `x/2wx 0` liefert in Renode `0x00000000 0x00000000`, weil Renode den
+>   Flash nicht an Adresse 0 einblendet. Auf dem Board stünden dort
+>   `0x20005000 0x08000655`.
+
+**Lehre:** Ein Funktionszeiger, der `nullptr` sein **darf**, muss vor dem
+Aufruf geprüft werden. Eine Alternative ohne Prüfung: In ignorierte
+Zellen statt `nullptr` eine leere Funktion `nichts_tun()` eintragen. Dann
+ist jeder Zeiger gültig, und der Aufruf braucht keine Abfrage. Das kostet
+einen (harmlosen) Funktionsaufruf je ignoriertem Ereignis, macht aber
+diesen Fehler unmöglich. Vergisst man dagegen eine ganze Zeile der Tabelle,
+setzt der Compiler `{ZUSTAND_FAEHRT_RUNTER, nullptr}` ein. Auch dafür ist
+die Prüfung ein Sicherheitsnetz.
+
+---
+
+## Zusammenfassung
+
+| Teil | Kernaussage |
+| --- | --- |
+| 1 | Die Übergangstabelle **ist** der Automat. Ignorierte Ereignisse sind Zellen mit dem eigenen Zustand. Nach dem Einschalten ist die Lage unbekannt, deshalb Referenzfahrt nach unten. Dabei ist „ES oben“ plausibel. |
+| 2 | `const` legt Tabellen in den Flash (`.rodata`). Ohne `const` landen sie in `.data`: Flash **und** RAM belegt, Startwerte werden beim Reset kopiert. Der Optimierer rettet das nur manchmal. `static` mit Startwert 0 heißt `.bss`. |
+| 3.1/3.2 | Neuer Zustand und neues Ereignis: Enums, alle Tabellen, Pin-Maske und Renode-Taster gemeinsam ändern. Tests auch für ignorierte Ereignisse schreiben und per Gegenprobe zeigen, dass sie fehlschlagen können. |
+| 3.3 | Die Totzeit ist eine Schutzfunktion des Antriebs und gehört nach `board.cpp`, nicht blockierend. Renode braucht dafür den richtigen SysTick-Takt, die Firmware `systick_clear()`. |
+| 3.4 | Mealy: Aktionen als Funktionszeiger in der Tabelle. Der Startzustand braucht eine eigene Aktion. Funktionszeiger sind ungerade (Thumb-Bit). Eine Tabelle mit Sprungadressen gehört unbedingt in den Flash. Trennung von Logik und Hardware über Deklarationen und den Linker. |
+| 3.5 | Ein Aufruf über `nullptr` endet im HardFault (INVSTATE). Im Backtrace verrät `0x00000000 in ?? ()` den Sprung, das gesicherte LR den Aufrufer. |

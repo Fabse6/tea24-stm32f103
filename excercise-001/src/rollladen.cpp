@@ -107,9 +107,15 @@ Zustand rollladen_naechster_zustand(Zustand aktuell, Ereignis ereignis)
     }
 
     const Uebergang &zelle = uebergangstabelle[aktuell][ereignis];
+#ifndef ROLLLADEN_OHNE_NULLPTR_PRUEFUNG
     if (zelle.aktion != nullptr) {
         zelle.aktion(); // Aufruf über den Funktionszeiger
     }
+#else
+    /* Teil 3.5: absichtlich OHNE Prüfung. Ignorierte Ereignisse springen
+     * dann an Adresse 0 (Target rollladen_ohne_pruefung). */
+    zelle.aktion();
+#endif
     return zelle.folgezustand;
 }
 

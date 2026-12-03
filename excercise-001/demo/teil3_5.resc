@@ -1,0 +1,15 @@
+:name: Musterlösung 001, Teil 3.5: Aufruf über einen NULL-Zeiger
+:description: Start aus dem Hauptverzeichnis: renode --disable-xwt --console excercise-001/demo/teil3_5.resc
+
+# Lädt die Variante OHNE nullptr-Prüfung. Vorher bauen:
+#   cmake --build --preset debug --target rollladen_ohne_pruefung
+# Danach in Terminal 2:
+#   gdb-multiarch -x excercise-001/demo/teil3_5.gdb build/debug/excercise-001/rollladen_ohne_pruefung
+
+using sysbus
+mach create "rollladen"
+machine LoadPlatformDescription @excercise-001/renode/rollladen.repl
+sysbus LoadELF @build/debug/excercise-001/rollladen_ohne_pruefung
+
+showAnalyzer sysbus.usart2
+machine StartGdbServer 3333
