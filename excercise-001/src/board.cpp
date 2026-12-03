@@ -4,6 +4,7 @@
  */
 #include "board.h"
 
+#include <libopencm3/cm3/systick.h>
 #include <libopencm3/stm32/gpio.h>
 #include <libopencm3/stm32/rcc.h>
 #include <libopencm3/stm32/usart.h>
@@ -21,9 +22,67 @@ constexpr uint16_t kRelaisRunter = GPIO9; // K2
 constexpr uint32_t kLedPort = GPIOA;
 constexpr uint16_t kLedPin = GPIO5;       // LD2
 
+/*
+ * Umschaltpause beim Richtungswechsel. Der Motor muss stillstehen, bevor er
+ * andersherum bestromt wird. Sonst fließt ein hoher Anlaufstrom gegen die
+ * noch drehende Masse, und die Kontakte der Schütze verschleißen schnell.
+ * Hersteller von Rollladenmotoren fordern typisch mindestens 0,5 s.
+ */
+constexpr uint32_t kTotzeitMs = 500;
+
 /* UART: USART2 an PA2 (TX) */
 constexpr uint32_t kUartPort = GPIOA;
 constexpr uint16_t kUartTxPin = GPIO2;
+
+/* Millisekunden seit dem Start. "volatile", weil der SysTick-Interrupt sie
+ * ändert, ohne dass der Compiler das in der Hauptschleife sieht. */
+volatile uint32_t millisekunden = 0;
+
+/* Totzeit-Verwaltung. Nur die Hauptschleife greift darauf zu. */
+Motor motor_soll = MOTOR_AUS;           // was der Automat will
+Motor relais_ist = MOTOR_AUS;           // was gerade an den Relais anliegt
+Motor letzte_richtung = MOTOR_AUS;      // zuletzt eingeschaltete Richtung
+uint32_t aus_seit = 0;                  // Zeitpunkt des letzten Ausschaltens
+
+void relais_schalten(Motor motor)
+{
+    /* Verriegelung wie bei Wendeschützen: erst beide Relais aus, dann
+     * höchstens eines ein. So sind nie beide gleichzeitig an. */
+    gpio_clear(kRelaisPort, kRelaisHoch | kRelaisRunter);
+
+    if (motor == MOTOR_HOCH) {
+        gpio_set(kRelaisPort, kRelaisHoch);
+    } else if (motor == MOTOR_RUNTER) {
+        gpio_set(kRelaisPort, kRelaisRunter);
+    }
+
+    /* LED leuchtet, solange der Motor läuft */
+    if (motor == MOTOR_AUS) {
+        gpio_clear(kLedPort, kLedPin);
+    } else {
+        gpio_set(kLedPort, kLedPin);
+    }
+
+    if (motor == MOTOR_AUS) {
+        if (relais_ist != MOTOR_AUS) {
+            aus_seit = millisekunden;
+        }
+    } else {
+        letzte_richtung = motor;
+    }
+    relais_ist = motor;
+}
+
+/* Darf die gewünschte Richtung jetzt eingeschaltet werden? */
+bool einschalten_erlaubt(Motor motor)
+{
+    if (motor == MOTOR_AUS || motor == letzte_richtung || letzte_richtung == MOTOR_AUS) {
+        return true; // gleiche Richtung oder erste Fahrt: keine Pause nötig
+    }
+    /* Subtraktion statt "aus_seit + kTotzeitMs": bleibt auch beim Überlauf
+     * des Zählers nach 49 Tagen richtig. */
+    return (millisekunden - aus_seit) >= kTotzeitMs;
+}
 
 void takt_einrichten()
 {
@@ -33,6 +92,13 @@ void takt_einrichten()
     rcc_periph_clock_enable(RCC_GPIOB);
     rcc_periph_clock_enable(RCC_GPIOC);
     rcc_periph_clock_enable(RCC_USART2);
+
+    /* SysTick: 48 MHz / 8 / 6000 = 1 kHz, also ein Interrupt je Millisekunde */
+    systick_set_clocksource(STK_CSR_CLKSOURCE_AHB_DIV8);
+    systick_set_reload(6000U - 1U);
+    systick_clear(); // Zählerstand nach dem Reset ist undefiniert: auf 0 setzen
+    systick_interrupt_enable();
+    systick_counter_enable();
 }
 
 void gpios_einrichten()
@@ -66,6 +132,11 @@ void uart_einrichten()
 
 } // namespace
 
+extern "C" void SysTick_Handler()
+{
+    millisekunden = millisekunden + 1;
+}
+
 void board_init()
 {
     takt_einrichten();
@@ -83,21 +154,18 @@ uint8_t board_eingaenge_lesen()
 
 void board_motor_setzen(Motor motor)
 {
-    /* Verriegelung wie bei Wendeschützen: erst beide Relais aus, dann
-     * höchstens eines ein. So sind nie beide gleichzeitig an. */
-    gpio_clear(kRelaisPort, kRelaisHoch | kRelaisRunter);
+    motor_soll = motor;
 
-    if (motor == MOTOR_HOCH) {
-        gpio_set(kRelaisPort, kRelaisHoch);
-    } else if (motor == MOTOR_RUNTER) {
-        gpio_set(kRelaisPort, kRelaisRunter);
+    if (motor != relais_ist && relais_ist != MOTOR_AUS) {
+        relais_schalten(MOTOR_AUS); // anhalten geht immer sofort
     }
+    board_zyklus(); // ohne Richtungswechsel sofort einschalten
+}
 
-    /* LED leuchtet, solange der Motor läuft */
-    if (motor == MOTOR_AUS) {
-        gpio_clear(kLedPort, kLedPin);
-    } else {
-        gpio_set(kLedPort, kLedPin);
+void board_zyklus()
+{
+    if (motor_soll != relais_ist && einschalten_erlaubt(motor_soll)) {
+        relais_schalten(motor_soll);
     }
 }
 

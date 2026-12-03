@@ -33,6 +33,8 @@ extern "C" int main()
     zustand_ausgeben(zustand);
 
     while (true) {
+        board_zyklus(); // Totzeit beim Richtungswechsel abwarten
+
         const Ereignis ereignis = eingaben_auswerten(board_eingaenge_lesen());
         if (ereignis == EREIGNIS_KEINS) {
             continue; // nichts passiert, weiter abfragen

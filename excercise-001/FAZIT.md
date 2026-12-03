@@ -31,8 +31,11 @@ usart2: [virt: 0s]      Rollladensteuerung gestartet
 usart2: [virt: 0s]      Zustand: Faehrt runter         K1 False  K2 True
 usart2: [virt: 50.1ms]  Zustand: Unten                 K1 False  K2 False
 usart2: [virt: 0.1s]    Zustand: Faehrt hoch           K1 True   K2 False
-usart2: [virt: 0.2s]    Zustand: Oben                  K1 False  K2 False
+usart2: [virt: 0.75s]   Zustand: Oben                  K1 False  K2 False
 ```
+
+(Mit dem Stand nach Teil 3.3. Die Demo wartet nach „Taste hoch“ 0,6 s,
+weil K1 wegen der Totzeit beim Richtungswechsel erst nach 0,5 s anzieht.)
 
 | Schritt | Renode-Befehl | Meldung | K1 (hoch) | K2 (runter) |
 | --- | --- | --- | --- | --- |
@@ -499,3 +502,185 @@ genau die beiden neuen Tests fehl, die fünf alten bleiben grün:
 > Bei einem Fehlschlag legt `renode-test` einen Ordner `snapshots/` mit
 > dem Zustand der Emulation an. Den kann man in Renode laden und
 > untersuchen. Er gehört nicht ins Repository.
+
+### 3.3 Totzeit beim Richtungswechsel
+
+**Antwort: in die Hardwareschicht (`board.cpp`).** Die Musterlösung setzt
+das auch um, damit man es in Renode und mit Robot nachprüfen kann.
+
+**Begründung**
+
+1. **Die Totzeit ist eine Eigenschaft des Antriebs, nicht des Rollladens.**
+   Sie hängt an Motor und Schützen: Masse, Nachlauf, Lichtbogen an den
+   Kontakten. Der Automat beschreibt dagegen, _was_ der Rollladen tun soll
+   (hoch, runter, stehen). Ob zwischen zwei Fahrbefehlen 0,5 s oder 1 s Pause
+   liegen müssen, steht im Datenblatt des Motors. Tauscht man den Motor,
+   soll sich nur `board.cpp` ändern.
+2. **Sie gehört neben die Verriegelung.** `board_motor_setzen()` sorgt
+   schon dafür, dass nie beide Relais gleichzeitig an sind. Die Totzeit ist
+   die zeitliche Ergänzung dazu: nie _direkt nacheinander_ in
+   entgegengesetzter Richtung. Beides sind Schutzfunktionen, die gelten
+   sollen, **egal was die Logik verlangt**. Auch eine fehlerhafte
+   Übergangstabelle kann den Motor so nicht ohne Pause umpolen. Das
+   entspricht der Anlage: Dort sitzt die Verriegelung auch im Schaltschrank
+   und nicht im Bedienkonzept.
+3. **Im Automaten würde es unübersichtlich.** Man bräuchte zwei neue
+   Zustände (`PAUSE_VOR_HOCH`, `PAUSE_VOR_RUNTER`), ein neues Ereignis
+   „Zeit abgelaufen“ und damit einen Zeitgeber in der Logik. Vor allem
+   müsste **jeder** Weg in die Gegenrichtung durch eine Pause führen, nicht
+   nur der direkte Wechsel „Fährt hoch → Fährt runter“, sondern auch
+   „Fährt hoch → Steht → Fährt runter“ und „Fährt hoch → Oben → Fährt
+   runter“. Vergisst man einen, merkt es niemand, bis der Motor brummt. Die
+   Tabelle würde von 6 × 5 auf 8 × 6 Zellen wachsen.
+4. **Die Logik bleibt ohne Hardware und ohne Zeit testbar.**
+   `rollladen.cpp` kennt weiterhin keine Uhr.
+
+**Was spricht für den Automaten?** Man sieht die Pause im Zustandsdiagramm
+und in der UART-Ausgabe. In der Lösung meldet die Firmware „Faehrt hoch“,
+obwohl der Motor die ersten 0,5 s noch steht. Wer das stört, kann
+`board.cpp` eine Abfrage „Motor wartet“ anbieten lassen. Das bleibt aber
+eine Anzeige, die Sicherheitsfunktion bleibt unten.
+
+**Umsetzung in `board.cpp`**
+
+```cpp
+constexpr uint32_t kTotzeitMs = 500;
+
+void board_motor_setzen(Motor motor)
+{
+    motor_soll = motor;
+
+    if (motor != relais_ist && relais_ist != MOTOR_AUS) {
+        relais_schalten(MOTOR_AUS); // anhalten geht immer sofort
+    }
+    board_zyklus(); // ohne Richtungswechsel sofort einschalten
+}
+
+void board_zyklus()
+{
+    if (motor_soll != relais_ist && einschalten_erlaubt(motor_soll)) {
+        relais_schalten(motor_soll);
+    }
+}
+```
+
+- `relais_schalten()` ist die bisherige `board_motor_setzen()` mit der
+  Verriegelung. Zusätzlich merkt sie sich die zuletzt eingeschaltete
+  Richtung und den Zeitpunkt des letzten Ausschaltens.
+- `einschalten_erlaubt()` lässt die **gleiche** Richtung sofort zu (z. B.
+  „Fährt hoch → Steht → Fährt hoch“) und die **andere** erst, wenn seit dem
+  Ausschalten `kTotzeitMs` vergangen sind. Die Pause zählt ab dem
+  Ausschalten, nicht ab dem neuen Befehl. Wer nach dem Stopp eine Sekunde
+  wartet, fährt sofort los.
+- **Ausschalten geht immer sofort.** Nur das Einschalten wird verzögert.
+- **Nicht blockierend:** Ein `delay_ms(500)` in `board_motor_setzen()`
+  wäre einfacher, aber dann fragt die Hauptschleife 0,5 s lang keine
+  Eingänge ab. Ein Druck auf **Stopp** in dieser Zeit ginge verloren, und
+  der Motor liefe danach trotzdem an. Deshalb merkt sich `board.cpp` nur
+  den Sollwert, und `board_zyklus()` schaltet ihn später ein. Das ist die
+  einzige Änderung in `main.cpp`:
+
+  ```cpp
+  while (true) {
+      board_zyklus(); // Totzeit beim Richtungswechsel abwarten
+      ...
+  ```
+
+- Der **Zeitgeber** ist ein SysTick-Interrupt mit 1 kHz wie in Übung 000.
+  `millisekunden` ist `volatile`, weil der Interrupt sie ändert. Der
+  Vergleich `millisekunden - aus_seit >= kTotzeitMs` bleibt auch beim
+  Überlauf des Zählers nach 2³² ms ≈ 49,7 Tagen richtig, denn die
+  Subtraktion vorzeichenloser Zahlen rechnet modulo 2³².
+
+**Zwei Stolpersteine mit dem SysTick in Renode**
+
+Die Totzeit war in Renode zunächst viel zu kurz. Zwei Ursachen:
+
+1. **Takt:** Renode zählt den SysTick fest mit `systickFrequency: 72000000`
+   aus `platforms/cpus/stm32f103.repl` und ignoriert den Teiler `/8`. Eine
+   „Millisekunde“ der Firmware dauerte 1/12 ms (schon in Übung 000
+   beobachtet). Abhilfe in `renode/rollladen.repl`: Die Datei bindet die
+   Plattform jetzt selbst mit `using` ein und setzt den Takt auf den Wert
+   des echten Boards (48 MHz / 8 = 6 MHz):
+
+   ```text
+   using "platforms/cpus/stm32f103.repl"
+
+   nvic:
+       systickFrequency: 6000000
+   ```
+
+   Das geht nur über `using`. Lädt man die Plattform vorher getrennt, ist
+   der NVIC schon angelegt, und Renode meldet `Error E35: Constructor
+   attribute within entry for variable that is not created`. Auch
+   `sysbus.nvic Frequency 6000000` zur Laufzeit hilft nicht. Deshalb laden
+   `rollladen.resc`, die Demo und der Robot-Test jetzt **nur** noch
+   `rollladen.repl`.
+2. **Startwert:** Danach kam der erste Tick erst nach fast 3 s. Der
+   Zählerstand `STK_CVR` steht nach dem Reset in Renode auf `0xFFFFFF`
+   und zählt von dort herunter. Auch auf echter Hardware ist er laut
+   ARM-Handbuch nach dem Reset **undefiniert**. Die Firmware muss ihn also
+   selbst löschen:
+
+   ```cpp
+   systick_set_reload(6000U - 1U);
+   systick_clear(); // Zählerstand nach dem Reset ist undefiniert: auf 0 setzen
+   ```
+
+Nachgemessen (Zählerstand `millisekunden` nach 1 s und 2 s virtueller
+Zeit): `1000` und `2000`.
+
+**Tests**
+
+Die bisherigen Tests erwarteten, dass das Relais **sofort** anzieht. Nach
+einem Richtungswechsel stimmt das nicht mehr. Dafür gibt es ein neues
+Schlüsselwort, das bis zu 1 s wartet:
+
+```robot
+Motor Sollte Anlaufen
+    [Arguments]                 ${hoch}  ${runter}
+    Assert LED State            ${hoch}  timeout=1  testerId=${TESTER_HOCH}
+    Assert LED State            ${runter}  timeout=1  testerId=${TESTER_RUNTER}
+```
+
+`Motor Sollte Sein` bleibt ohne Wartezeit und prüft weiterhin, dass
+**Anhalten** sofort wirkt. Neu sind zwei Testfälle:
+
+```robot
+Pausiert Beim Richtungswechsel
+    Rollladen Einschalten
+    Zustand Sollte Sein         Faehrt runter
+    Motor Sollte Sein           hoch=false  runter=true
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
+    Motor Sollte Sein           hoch=false  runter=false
+    Assert And Hold LED State   false  timeoutAssert=0  timeoutHold=0.45  testerId=${TESTER_HOCH}  pauseEmulation=true
+    Assert LED State            true  timeout=0.1  testerId=${TESTER_HOCH}  pauseEmulation=true
+    Assert LED State            false  testerId=${TESTER_RUNTER}
+
+Stopp Waehrend Der Totzeit
+    Rollladen Einschalten
+    Zustand Sollte Sein         Faehrt runter
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
+    Betaetigen                  ${TASTE_STOPP}  Steht
+    Assert And Hold LED State   false  timeoutAssert=0  timeoutHold=1  testerId=${TESTER_HOCH}  pauseEmulation=true
+    Motor Sollte Sein           hoch=false  runter=false
+```
+
+- **Pausiert Beim Richtungswechsel** misst die Pause: K1 muss mindestens
+  0,45 s aus **bleiben** (`Assert And Hold LED State`) und dann innerhalb
+  von 0,1 s anziehen. Damit liegt die Totzeit zwischen 0,45 s und 0,55 s.
+- **Stopp Waehrend Der Totzeit** prüft den Fall, an dem ein blockierendes
+  `delay_ms()` scheitern würde.
+
+Alle 9 Tests laufen. Gegenprobe mit `kTotzeitMs = 0`: Genau
+„Pausiert Beim Richtungswechsel“ schlägt fehl.
+
+Speicher (Debug-Build): FLASH 3292 B (vorher 2908 B), RAM 460 B (vorher
+448 B). Das RAM wächst um die Variablen der Totzeit-Verwaltung
+(`millisekunden`, `aus_seit`, drei `Motor`-Merker), der Flash um den Code
+und die SysTick-Funktionen aus libopencm3.
+
+> **Ausblick auf 3.4:** Weil die Totzeit in `board.cpp` steckt, muss sich
+> beim Umbau auf Funktionszeiger niemand um sie kümmern. Egal ob `main.cpp`
+> oder eine Aktion in `rollladen.cpp` `board_motor_setzen()` aufruft, die
+> Pause ist immer da.
