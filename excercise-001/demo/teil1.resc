@@ -1,0 +1,82 @@
+:name: Musterlösung 001, Teil 1: kompletter Ablauf
+:description: Start aus dem Hauptverzeichnis: renode --disable-xwt --console excercise-001/demo/teil1.resc
+
+# Spielt drei Abläufe automatisch durch und fragt nach jedem Schritt die
+# Relais ab (True = Relais zieht an). Die Firmware-Meldungen erscheinen im
+# Fenster bzw. Log von USART2. Danach bleibt der Monitor offen; mit
+# "quit" beenden.
+#
+# "emulation RunFor" lässt die Firmware eine kurze (virtuelle) Zeit laufen,
+# damit sie die Eingänge abfragen kann. Zwischen Press und Release muss sie
+# laufen, sonst sieht die Abfrage den Tastendruck nicht (siehe README).
+
+using sysbus
+
+echo "=== A: Normaler Ablauf, Rollladen irgendwo in der Mitte ==="
+Clear
+mach create "rollladen"
+machine LoadPlatformDescription @platforms/cpus/stm32f103.repl
+machine LoadPlatformDescription @excercise-001/renode/rollladen.repl
+sysbus LoadELF @build/debug/excercise-001/rollladen
+showAnalyzer sysbus.usart2
+emulation RunFor "0.05"
+echo "-> Einschalten: erwartet 'Faehrt runter', K2 an"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+sysbus.gpioPortC.endschalterUnten Press
+emulation RunFor "0.05"
+echo "-> ES unten: erwartet 'Unten', beide aus"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+sysbus.gpioPortC.tasteHoch Press
+emulation RunFor "0.05"
+sysbus.gpioPortC.tasteHoch Release
+sysbus.gpioPortC.endschalterUnten Release
+emulation RunFor "0.05"
+echo "-> Taste hoch: erwartet 'Faehrt hoch', K1 an"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+sysbus.gpioPortC.endschalterOben Press
+emulation RunFor "0.05"
+echo "-> ES oben: erwartet 'Oben', beide aus"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+
+echo "=== B: Einschalten, Rollladen steht schon unten (Teil 1.3) ==="
+Clear
+mach create "rollladen"
+machine LoadPlatformDescription @platforms/cpus/stm32f103.repl
+machine LoadPlatformDescription @excercise-001/renode/rollladen.repl
+sysbus LoadELF @build/debug/excercise-001/rollladen
+showAnalyzer sysbus.usart2
+sysbus.gpioPortC.endschalterUnten Press
+emulation RunFor "0.05"
+echo "-> erwartet 'Faehrt runter' und sofort 'Unten', beide aus"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+
+echo "=== C: Einschalten, Rollladen steht oben (Teil 1.4) ==="
+Clear
+mach create "rollladen"
+machine LoadPlatformDescription @platforms/cpus/stm32f103.repl
+machine LoadPlatformDescription @excercise-001/renode/rollladen.repl
+sysbus LoadELF @build/debug/excercise-001/rollladen
+showAnalyzer sysbus.usart2
+sysbus.gpioPortC.endschalterOben Press
+emulation RunFor "0.05"
+echo "-> ES oben ist betätigt: erwartet weiter 'Faehrt runter', K2 an, KEIN Fehler"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
+sysbus.gpioPortC.endschalterOben Release
+sysbus.gpioPortC.endschalterUnten Press
+emulation RunFor "0.05"
+echo "-> unten angekommen: erwartet 'Unten'"
+echo "   K1 (hoch), K2 (runter):"
+sysbus.gpioPortB.relaisHoch State
+sysbus.gpioPortB.relaisRunter State
