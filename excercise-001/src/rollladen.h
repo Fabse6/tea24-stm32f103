@@ -2,9 +2,11 @@
  * @file rollladen.h
  * @brief Zustandsautomat der Rollladensteuerung.
  *
- * Diese Datei kennt keine Hardware. Sie beschreibt nur die Logik:
- * Welcher Zustand folgt auf welches Ereignis, und was macht der Motor
- * in welchem Zustand?
+ * Mealy-Automat: Der Motor wird beim ÜBERGANG geschaltet. Jede Zelle der
+ * Übergangstabelle enthält dazu einen Zeiger auf eine Aktion.
+ *
+ * Achtung: Seit dem Umbau kennt rollladen.cpp die Hardware (board.h),
+ * weil die Aktionen board_motor_setzen() aufrufen.
  */
 #pragma once
 
@@ -43,11 +45,14 @@ enum Motor : uint8_t {
 
 constexpr Zustand START_ZUSTAND = ZUSTAND_FAEHRT_RUNTER;
 
-/* Liefert den Folgezustand. Ein unbekanntes Ereignis ändert nichts. */
-Zustand rollladen_naechster_zustand(Zustand aktuell, Ereignis ereignis);
+/* Startet den Automaten: schaltet den Motor für den Startzustand ein und
+ * liefert START_ZUSTAND. Nötig, weil der Startzustand ohne Übergang
+ * erreicht wird und deshalb keine Aktion aus der Tabelle läuft. */
+Zustand rollladen_starten();
 
-/* Liefert, was der Motor im Zustand tun soll (Moore-Automat). */
-Motor rollladen_motor(Zustand zustand);
+/* Führt die Aktion des Übergangs aus (falls es eine gibt) und liefert den
+ * Folgezustand. Ein unbekanntes Ereignis ändert nichts. */
+Zustand rollladen_naechster_zustand(Zustand aktuell, Ereignis ereignis);
 
 /* Liefert einen lesbaren Namen für die Ausgabe über die UART. */
 const char *rollladen_name(Zustand zustand);

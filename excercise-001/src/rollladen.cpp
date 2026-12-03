@@ -4,24 +4,63 @@
  */
 #include "rollladen.h"
 
+#include "board.h" // die Aktionen schalten den Motor
+
 namespace {
+
+/* ---- Aktionen: werden beim Übergang ausgeführt ------------------------- */
+
+void motor_hoch()
+{
+    board_motor_setzen(MOTOR_HOCH);
+}
+
+void motor_runter()
+{
+    board_motor_setzen(MOTOR_RUNTER);
+}
+
+void motor_aus()
+{
+    board_motor_setzen(MOTOR_AUS);
+}
+
+void fehler_melden()
+{
+    board_motor_setzen(MOTOR_AUS);
+    board_text_senden("Endschalter unplausibel, bitte Anlage pruefen\r\n");
+}
+
+/* Eine Zelle der Tabelle: wohin, und was dabei zu tun ist */
+struct Uebergang {
+    Zustand folgezustand;
+    void (*aktion)();   // nullptr: nichts zu tun
+};
+
+/* Kurzschreibweisen, damit die Tabelle lesbar bleibt */
+constexpr Zustand FR = ZUSTAND_FAEHRT_RUNTER;
+constexpr Zustand UN = ZUSTAND_UNTEN;
+constexpr Zustand FH = ZUSTAND_FAEHRT_HOCH;
+constexpr Zustand OB = ZUSTAND_OBEN;
+constexpr Zustand ST = ZUSTAND_STEHT;
+constexpr Zustand FE = ZUSTAND_FEHLER;
 
 /*
  * Die Übergangstabelle: Zeile = aktueller Zustand, Spalte = Ereignis,
- * Inhalt = Folgezustand.
+ * Inhalt = Folgezustand UND Aktion.
  *
- * Wichtig ist das "const": Damit legt der Linker die Tabelle in .rodata,
- * also in den Flash. Ohne "const" landet sie in .data und belegt zusätzlich
- * RAM. Der CTest "rollladen_tabelle_in_rodata" prüft das.
+ * Ignorierte Ereignisse (Folgezustand = eigener Zustand) haben die Aktion
+ * nullptr. "const" legt die Tabelle samt Funktionszeigern in den Flash.
+ * Der CTest "rollladen_tabelle_in_rodata" prüft das.
  */
-const Zustand uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
-    //                    TASTE_HOCH           TASTE_RUNTER           ENDSCHALTER_OBEN       ENDSCHALTER_UNTEN    TASTE_STOPP
-    /* FAEHRT_RUNTER */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_UNTEN,       ZUSTAND_STEHT       },
-    /* UNTEN         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_UNTEN,         ZUSTAND_FEHLER,        ZUSTAND_UNTEN,       ZUSTAND_UNTEN       },
-    /* FAEHRT_HOCH   */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
-    /* OBEN          */ { ZUSTAND_OBEN,        ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_OBEN        },
-    /* STEHT         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
-    /* FEHLER        */ { ZUSTAND_FEHLER,      ZUSTAND_FEHLER,        ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_FEHLER      },
+const Uebergang uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
+    //                    TASTE_HOCH            TASTE_RUNTER           ENDSCHALTER_OBEN        ENDSCHALTER_UNTEN       TASTE_STOPP
+    /* FAEHRT_RUNTER */ { {FH, motor_hoch},     {FR, nullptr},         {FR, nullptr},          {UN, motor_aus},        {ST, motor_aus}  },
+    /* UNTEN         */ { {FH, motor_hoch},     {UN, nullptr},         {FE, fehler_melden},    {UN, nullptr},          {UN, nullptr}    },
+    /* FAEHRT_HOCH   */ { {FH, nullptr},        {FR, motor_runter},    {OB, motor_aus},        {FE, fehler_melden},    {ST, motor_aus}  },
+    /* OBEN          */ { {OB, nullptr},        {FR, motor_runter},    {OB, nullptr},          {FE, fehler_melden},    {OB, nullptr}    },
+    /* STEHT         */ { {FH, motor_hoch},     {FR, motor_runter},    {FE, fehler_melden},    {FE, fehler_melden},    {ST, nullptr}    },
+    /* FEHLER        */ { {FE, nullptr},        {FE, nullptr},         {FE, nullptr},          {FE, nullptr},          {FE, nullptr}    },
 };
 
 /*
@@ -39,16 +78,6 @@ const Zustand uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
  * das sich nicht bewegen dürfte: wie bei UNTEN/OBEN ein Fehler.
  */
 
-/* Ausgang je Zustand, ebenfalls als Tabelle im Flash. */
-const Motor motor_je_zustand[ANZAHL_ZUSTAENDE] = {
-    /* FAEHRT_RUNTER */ MOTOR_RUNTER,
-    /* UNTEN         */ MOTOR_AUS,
-    /* FAEHRT_HOCH   */ MOTOR_HOCH,
-    /* OBEN          */ MOTOR_AUS,
-    /* STEHT         */ MOTOR_AUS,
-    /* FEHLER        */ MOTOR_AUS,
-};
-
 /* Namen je Zustand. Beide "const" sind nötig: Zeiger UND Text liegen im Flash. */
 const char *const name_je_zustand[ANZAHL_ZUSTAENDE] = {
     "Faehrt runter",
@@ -61,21 +90,27 @@ const char *const name_je_zustand[ANZAHL_ZUSTAENDE] = {
 
 } // namespace
 
+Zustand rollladen_starten()
+{
+    /* Der Startzustand FAEHRT_RUNTER wird ohne Übergang erreicht. Ohne
+     * diesen Aufruf bliebe der Motor aus, und der Automat wartete in
+     * "Faehrt runter" auf einen Endschalter, der nie kommt. */
+    motor_runter();
+    return START_ZUSTAND;
+}
+
 Zustand rollladen_naechster_zustand(Zustand aktuell, Ereignis ereignis)
 {
     /* Schutz vor einem Zugriff außerhalb der Tabelle */
     if (aktuell >= ANZAHL_ZUSTAENDE || ereignis >= ANZAHL_EREIGNISSE) {
         return aktuell;
     }
-    return uebergangstabelle[aktuell][ereignis];
-}
 
-Motor rollladen_motor(Zustand zustand)
-{
-    if (zustand >= ANZAHL_ZUSTAENDE) {
-        return MOTOR_AUS; // im Zweifel anhalten
+    const Uebergang &zelle = uebergangstabelle[aktuell][ereignis];
+    if (zelle.aktion != nullptr) {
+        zelle.aktion(); // Aufruf über den Funktionszeiger
     }
-    return motor_je_zustand[zustand];
+    return zelle.folgezustand;
 }
 
 const char *rollladen_name(Zustand zustand)

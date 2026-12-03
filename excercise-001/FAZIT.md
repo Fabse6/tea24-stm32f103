@@ -684,3 +684,234 @@ und die SysTick-Funktionen aus libopencm3.
 > beim Umbau auf Funktionszeiger niemand um sie kümmern. Egal ob `main.cpp`
 > oder eine Aktion in `rollladen.cpp` `board_motor_setzen()` aufruft, die
 > Pause ist immer da.
+
+### 3.4 Funktionszeiger: vom Moore- zum Mealy-Automaten
+
+Demo: [demo/teil3_4.sh](demo/teil3_4.sh) (`nm`, GDB, PC-Test)
+
+```sh
+bash excercise-001/demo/teil3_4.sh
+```
+
+**Die Aktionen und die Tabelle (`src/rollladen.cpp`)**
+
+```cpp
+#include "board.h" // die Aktionen schalten den Motor
+
+void motor_hoch()    { board_motor_setzen(MOTOR_HOCH); }
+void motor_runter()  { board_motor_setzen(MOTOR_RUNTER); }
+void motor_aus()     { board_motor_setzen(MOTOR_AUS); }
+void fehler_melden()
+{
+    board_motor_setzen(MOTOR_AUS);
+    board_text_senden("Endschalter unplausibel, bitte Anlage pruefen\r\n");
+}
+
+struct Uebergang {
+    Zustand folgezustand;
+    void (*aktion)();   // nullptr: nichts zu tun
+};
+
+const Uebergang uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
+    //                    TASTE_HOCH            TASTE_RUNTER           ENDSCHALTER_OBEN        ENDSCHALTER_UNTEN       TASTE_STOPP
+    /* FAEHRT_RUNTER */ { {FH, motor_hoch},     {FR, nullptr},         {FR, nullptr},          {UN, motor_aus},        {ST, motor_aus}  },
+    /* UNTEN         */ { {FH, motor_hoch},     {UN, nullptr},         {FE, fehler_melden},    {UN, nullptr},          {UN, nullptr}    },
+    /* FAEHRT_HOCH   */ { {FH, nullptr},        {FR, motor_runter},    {OB, motor_aus},        {FE, fehler_melden},    {ST, motor_aus}  },
+    /* OBEN          */ { {OB, nullptr},        {FR, motor_runter},    {OB, nullptr},          {FE, fehler_melden},    {OB, nullptr}    },
+    /* STEHT         */ { {FH, motor_hoch},     {FR, motor_runter},    {FE, fehler_melden},    {FE, fehler_melden},    {ST, nullptr}    },
+    /* FEHLER        */ { {FE, nullptr},        {FE, nullptr},         {FE, nullptr},          {FE, nullptr},          {FE, nullptr}    },
+};
+```
+
+`FR`, `UN`, `FH`, `OB`, `ST` und `FE` sind `constexpr`-Kurznamen für die
+Zustände, sonst passt eine Zeile nicht mehr auf den Bildschirm. Die
+Aktionen liegen wie die Tabelle im anonymen `namespace`, denn außer der
+Tabelle braucht sie niemand.
+
+Wie wählt man die Aktion einer Zelle? Sie ergibt sich aus dem
+**Folgezustand** des Moore-Automaten: Führt der Übergang nach „Fährt
+hoch“, ist es `motor_hoch`, nach „Unten“, „Oben“ oder „Steht“ ist es
+`motor_aus`, nach „Fehler“ `fehler_melden`. Bleibt der Zustand gleich,
+ist es `nullptr`. Die Mealy-Tabelle ist hier also eine **Umschreibung**
+des Moore-Automaten, das Verhalten an den Relais ist dasselbe. Alle 9
+Robot-Tests laufen unverändert weiter. Mealy lohnt sich, sobald
+verschiedene Übergänge in denselben Zustand **verschiedene** Aktionen
+brauchen. Ein Beispiel: `fehler_melden` sendet eine Meldung, `motor_aus`
+nicht, obwohl beide den Motor ausschalten. Im Moore-Automaten müsste man
+dafür nach dem Zustand fragen, aus dem man kam.
+
+**Der Aufruf (`rollladen_naechster_zustand()`)**
+
+```cpp
+const Uebergang &zelle = uebergangstabelle[aktuell][ereignis];
+if (zelle.aktion != nullptr) {
+    zelle.aktion(); // Aufruf über den Funktionszeiger
+}
+return zelle.folgezustand;
+```
+
+Im Release-Build (`-O3`) sieht man beides, die Prüfung und den indirekten
+Sprung:
+
+```text
+ 8000532:  ldr   r3, [r3, #4]     ; aktion aus der Zelle laden (Offset 4)
+ 8000536:  cbz   r3, 800053a      ; ist es 0 (nullptr)? dann überspringen
+ 8000538:  blx   r3               ; indirekter Aufruf
+ 800053e:  ldrb.w r4, [r7, r6, lsl #3]   ; folgezustand (Offset 0) laden
+```
+
+**`main.cpp`: Wer schaltet beim Einschalten den Motor ein?**
+
+`zustand_ausgeben()` ruft `board_motor_setzen()` nicht mehr auf, und
+`motor_je_zustand` sowie `rollladen_motor()` sind gelöscht. Damit gibt es
+ein Problem: Den Startzustand **Fährt runter** erreicht der Automat
+**ohne Übergang**, also läuft auch keine Aktion. Der Motor bliebe aus, und
+die Steuerung würde in „Fährt runter“ ewig auf den unteren Endschalter
+warten.
+
+Die Lösung ist eine Startfunktion, die genau das tut, was der
+„Einschalten“-Pfeil im Diagramm bedeutet:
+
+```cpp
+Zustand rollladen_starten()
+{
+    motor_runter();
+    return START_ZUSTAND;
+}
+```
+
+und in `main.cpp`:
+
+```cpp
+Zustand zustand = rollladen_starten();
+```
+
+Sie gehört nach `rollladen.cpp`, weil nur der Automat weiß, welche Aktion
+zum Startzustand passt. Gegenprobe mit `Zustand zustand = START_ZUSTAND;`:
+
+```text
+'Faehrt Nach Dem Einschalten Nach Unten' with status failed
+'Pausiert Beim Richtungswechsel' with status failed
+```
+
+> Ein Moore-Automat hat dieses Problem nicht, weil die Ausgabe am Zustand
+> hängt und nicht am Übergang. Bei Mealy braucht der Startpfeil eine
+> eigene Aktion. Das ist der typische Fehler beim Umbau.
+
+**Wo liegt die Tabelle? `nm` mit und ohne `const`**
+
+```text
+08000584 0000000e t (anonymous namespace)::motor_hoch()
+08000592 0000000e t (anonymous namespace)::motor_runter()
+080005a0 0000000e t (anonymous namespace)::motor_aus()
+080005b0 00000018 t (anonymous namespace)::fehler_melden()
+08000c94 000000f0 t (anonymous namespace)::uebergangstabelle
+```
+
+| | mit `const` | ohne `const` |
+| --- | --- | --- |
+| `nm` (Debug) | `08000c94 000000f0 t` | `20000000 000000f0 d` |
+| Linker: FLASH | 3592 B | 3592 B |
+| Linker: RAM | 460 B | **700 B** (+240) |
+| CTest | Passed | Failed |
+| `nm` (Release) | `08000d30 t` | `08000d30 t` (Optimierer, wie in Teil 2) |
+
+Die Tabelle ist jetzt **240 Byte** groß statt 30: 30 Zellen zu je 8 Byte.
+Eine Zelle besteht aus 1 Byte `folgezustand` und 4 Byte Zeiger. Der Zeiger
+muss aber auf einer durch 4 teilbaren Adresse liegen, deshalb fügt der
+Compiler 3 Byte **Füllbytes** (_padding_) ein:
+
+```text
+(gdb) p sizeof(uebergangstabelle[0][0])
+$2 = 8
+(gdb) x/4wx &uebergangstabelle
+0x8000c94:  0x00000002  0x08000585  0x00000000  0x00000000
+            └ Zelle [0][0] ───────┘  └ Zelle [0][1] ───────┘
+            FH + 3 Füllbytes, motor_hoch    FR + Füllbytes, nullptr
+```
+
+Ohne `const` landet das alles im RAM, drei Achtel davon (90 Byte) sind
+Füllbytes. Und es wiegt jetzt schwerer als in Teil 2: Im RAM stehen
+**Sprungadressen**. Ein Pufferüberlauf, der die Tabelle trifft, ändert
+nicht nur einen Zustand, er lässt den Prozessor an eine beliebige Adresse
+springen (siehe „Zwei Gefahren“ in der README). Bei Funktionszeigern ist
+`const` deshalb Pflicht.
+
+**Stimmt der Wert im Zeiger mit der Adresse aus `nm` überein?**
+
+Fast. Er ist immer um **genau 1 größer**:
+
+| Aktion | `nm` | im Zeiger |
+| --- | --- | --- |
+| `motor_hoch` | `0x0800_0584` | `0x0800_0585` |
+| `fehler_melden` | `0x0800_05B0` | `0x0800_05B1` |
+
+Das ist das **Thumb-Bit** (Bit 0) aus der README. `nm` zeigt, wo der Code
+beginnt (immer gerade, Befehle sind 2 oder 4 Byte lang). Der Zeiger ist die
+**Sprungadresse** für `blx`, und auf dem Cortex-M3 muss deren Bit 0 gesetzt
+sein. GDB zeigt trotzdem den richtigen Namen an
+(`0x8000585 <motor_hoch()>`), es kennt die Regel.
+
+**Laufen die Robot-Tests noch?** Ja, alle 9, ohne Änderung am Test. Das
+war zu erwarten, weil sich das Verhalten an den Relais nicht geändert hat.
+Genau dafür hat man die Tests: Ein Umbau ohne neue Funktion muss sie
+bestehen. Die zusätzliche Meldung von `fehler_melden()` stört nicht, weil
+die Tests nur auf bestimmte Zeilen warten.
+
+**Zum Nachdenken: Wie bekommt man die Trennung zurück?**
+
+> Wer muss wissen, _was_ `motor_hoch()` tut, und wer nur, _dass_ es die
+> Funktion gibt?
+
+Die Tabelle muss nur wissen, **dass** es `motor_hoch()` gibt, sie braucht
+die Adresse. **Was** die Funktion tut (welcher Pin, welches Relais), muss
+nur die Hardwareschicht wissen. In C und C++ ist das genau der Unterschied
+zwischen **Deklaration** und **Definition**:
+
+- Die Deklaration (`void board_motor_setzen(Motor motor);`) steht im
+  Header. Sie reicht dem Compiler, um den Aufruf zu übersetzen.
+- Die Definition, also der Code, wird erst vom **Linker** dazugeholt.
+
+`rollladen.cpp` sieht durch `#include "board.h"` also **keine Hardware**,
+nur Deklarationen. Abhängig ist es von der _Schnittstelle_ `board.h`, nicht
+von `board.cpp`. Die Demo zeigt das: [demo/pc_test.cpp](demo/pc_test.cpp)
+übersetzt `rollladen.cpp` mit dem normalen PC-Compiler und liefert statt
+`board.cpp` zwei Attrappen, die nur mitschreiben:
+
+```cpp
+void board_motor_setzen(Motor motor) { aufrufe++; letzter_motor = motor; }
+void board_text_senden(const char *)  { meldungen++; }
+```
+
+```text
+OK      Start: Motor runter (rollladen_starten)
+OK      ES unten: Aktion motor_aus
+OK      Taste runter in Unten: keine Aktion (nullptr)
+OK      ES oben in Steht: fehler_melden hat einen Text gesendet
+...
+Alle Pruefungen bestanden.
+```
+
+Was ist dann noch unschön? `board.h` ist die Schnittstelle der **ganzen**
+Platine (`board_init()`, `board_eingaenge_lesen()`, …). Die Logik hängt an
+mehr, als sie braucht, und wer `board.h` ändert, ändert ungewollt die
+Abhängigkeiten der Logik. Sauberer ist es, die Richtung umzudrehen: **Die
+Logik legt fest, was sie braucht**, und die Hardware erfüllt es.
+
+1. **Eigene, schmale Schnittstelle der Logik.** Etwa `aktor.h` mit
+   `void aktor_motor(Motor motor);`. `rollladen.cpp` bindet nur `aktor.h`
+   ein. Auf dem STM32 definiert `board.cpp` diese Funktion, im PC-Test
+   eine Attrappe. Der Linker wählt aus, welche Definition dazukommt
+   (_link-time substitution_). Es kostet nichts zur Laufzeit, und die
+   Tabelle bleibt `const` im Flash.
+2. **Funktionszeiger übergeben (Callbacks).** `rollladen_starten()` bekommt
+   einen Zeiger `void (*motor_setzen)(Motor)` übergeben und merkt ihn
+   sich. Dann entscheidet `main.cpp` beim Start, welche Funktion
+   angeschlossen wird. Das ist flexibler (z. B. zwei Rollläden mit
+   verschiedenen Motoren), aber der gemerkte Zeiger liegt im **RAM**, und
+   vor jedem Aufruf muss man ihn auf `nullptr` prüfen.
+
+Für eine Firmware mit genau einer Hardware ist Variante 1 die übliche
+Wahl. Das Muster heißt **Dependency Inversion**: Nicht die Logik hängt
+von der Hardware ab, sondern beide von einer Schnittstelle, die der Logik
+gehört.
