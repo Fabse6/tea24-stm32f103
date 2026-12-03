@@ -301,3 +301,201 @@ In **`.bss`** (Typ `b`, RAM-Adresse, `.bss` reicht von `0x2000_000C` bis
 
 Die Variable darf auch nicht `const` sein, sie wird ja bei jedem Aufruf
 geschrieben. Das RAM ist hier also unvermeidlich und richtig.
+
+---
+
+## Teil 3: Erweitern
+
+### 3.1 Stopp-Taste
+
+Die Änderungen stehen direkt im Code dieses Branches (`git diff` gegen
+`main` zeigt sie vollständig). Hier die Überlegungen dazu.
+
+![Automat mit Stopp-Taste. Grün: neue Übergänge. Ignorierte Ereignisse sind nicht eingezeichnet](img/loesung-stopp.svg)
+
+**`src/rollladen.h`: neuer Zustand, neues Ereignis**
+
+```cpp
+enum Zustand : uint8_t {
+    ZUSTAND_FAEHRT_RUNTER,
+    ZUSTAND_UNTEN,
+    ZUSTAND_FAEHRT_HOCH,
+    ZUSTAND_OBEN,
+    ZUSTAND_STEHT,         // irgendwo dazwischen angehalten (Stopp-Taste)
+    ZUSTAND_FEHLER,
+    ANZAHL_ZUSTAENDE
+};
+
+enum Ereignis : uint8_t {
+    EREIGNIS_TASTE_HOCH,
+    EREIGNIS_TASTE_RUNTER,
+    EREIGNIS_ENDSCHALTER_OBEN,
+    EREIGNIS_ENDSCHALTER_UNTEN,
+    EREIGNIS_TASTE_STOPP,                  // PC4
+    ANZAHL_EREIGNISSE,
+    EREIGNIS_KEINS = ANZAHL_EREIGNISSE
+};
+```
+
+- `EREIGNIS_TASTE_STOPP` **muss** an Position 4 stehen: Der Wert ist
+  zugleich die Spalte der Tabelle **und** die Bitnummer in
+  `board_eingaenge_lesen()`, und PC4 ist Bit 4. An einer anderen Stelle
+  würden Taste und Ereignis nicht mehr zusammenpassen.
+- `ZUSTAND_STEHT` darf an beliebiger Stelle vor `ANZAHL_ZUSTAENDE` stehen,
+  aber **alle drei** Tabellen (`uebergangstabelle`, `motor_je_zustand`,
+  `name_je_zustand`) müssen dieselbe Reihenfolge haben. Hier steht er vor
+  `FEHLER`, deshalb rutscht die Fehler-Zeile in allen Tabellen eins nach
+  unten.
+- `ANZAHL_ZUSTAENDE` und `ANZAHL_EREIGNISSE` wachsen automatisch mit. Die
+  Tabelle wird dadurch 6 × 5 = 30 Byte groß, die Schleife in
+  `eingaben_auswerten()` fragt ohne Änderung fünf Bits ab.
+
+**`src/rollladen.cpp`: die Tabelle**
+
+```cpp
+//                    TASTE_HOCH           TASTE_RUNTER           ENDSCHALTER_OBEN       ENDSCHALTER_UNTEN    TASTE_STOPP
+/* FAEHRT_RUNTER */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_UNTEN,       ZUSTAND_STEHT       },
+/* UNTEN         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_UNTEN,         ZUSTAND_FEHLER,        ZUSTAND_UNTEN,       ZUSTAND_UNTEN       },
+/* FAEHRT_HOCH   */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
+/* OBEN          */ { ZUSTAND_OBEN,        ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_OBEN        },
+/* STEHT         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
+/* FEHLER        */ { ZUSTAND_FEHLER,      ZUSTAND_FEHLER,        ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_FEHLER      },
+```
+
+Neu sind eine Spalte und eine Zeile:
+
+| | Entscheidung | Begründung |
+| --- | --- | --- |
+| Spalte Stopp, „Fährt …“ | → **Steht** | Das ist die Aufgabe. |
+| Spalte Stopp, Unten/Oben/Steht | ignorieren | Der Motor ist schon aus. |
+| Spalte Stopp, Fehler | Fehler | Fehler bleibt Endzustand. |
+| Zeile Steht, Taste hoch/runter | → **Fährt hoch/runter** | Weiterfahren in beide Richtungen. |
+| Zeile Steht, ES oben/unten | → **Fehler** | Der Motor ist aus, nichts darf sich bewegen. Genau wie bei Unten/Oben ist ein Endschalter, der jetzt anspricht, unplausibel. |
+
+> **Diskussionspunkt:** Ein echter Motor läuft nach dem Abschalten noch
+> etwas nach. Wer genau vor dem Endschalter stoppt, könnte ihn mit dem
+> Nachlauf noch erreichen. Eine nachsichtigere Tabelle würde in **Steht**
+> „ES unten“ → **Unten** und „ES oben“ → **Oben** setzen. Beides ist
+> vertretbar, wenn man es begründet. Die Musterlösung bleibt streng und
+> behandelt alle Zustände mit Motor aus gleich.
+
+Bemerkenswert: **Stopp während der Referenzfahrt** nach dem Einschalten
+führt ebenfalls nach **Steht**. Die Lage ist dann weiterhin unbekannt, das
+ist aber kein Problem, denn „Steht“ heißt ohnehin „irgendwo dazwischen“.
+
+`motor_je_zustand` bekommt `MOTOR_AUS` für Steht, `name_je_zustand` den
+Text `"Steht"`. Fehlt einer dieser Einträge, setzt der Compiler 0 ein: Für
+den Motor wäre das zufällig richtig (`MOTOR_AUS`), für den Namen ein
+`nullptr`. `board_text_senden()` würde dann ab Adresse 0 lesen, wo ein
+Abbild der Vektortabelle liegt, und Zeichensalat über die UART schicken,
+bis zufällig ein Nullbyte kommt.
+
+**`src/board.cpp`: der Eingang**
+
+```cpp
+/* Eingänge: alle an Port C, Pins 0..4 in der Reihenfolge von enum Ereignis */
+constexpr uint32_t kEingangPort = GPIOC;
+constexpr uint16_t kEingangPins = GPIO0 | GPIO1 | GPIO2 | GPIO3 | GPIO4;
+```
+
+Mehr ist nicht nötig. `gpios_einrichten()` schaltet über `kEingangPins` auch
+PC4 als Eingang mit Pull-up, und `board_eingaenge_lesen()` liefert PC4
+direkt als Bit 4. Das ist der Vorteil, alle Eingänge an einem Port in der
+Reihenfolge von `enum Ereignis` anzuschließen.
+
+**`renode/rollladen.repl`: der Taster**
+
+```text
+tasteStopp: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@4
+```
+
+Ergebnis im Debug-Build:
+
+```text
+           FLASH:        2908 B       128 KB      2.22%     (vorher 2880 B)
+             RAM:         448 B        20 KB      2.19%     (unverändert)
+```
+
+Die Tabelle wächst von 20 auf 30 Byte, dazu kommen ein Eintrag in jeder
+anderen Tabelle und der Text `"Steht"`. Alles davon liegt im Flash, das RAM
+bleibt gleich. Der CTest `rollladen_tabelle_in_rodata` ist weiterhin grün.
+
+### 3.2 Robot-Test „Haelt Bei Stopp An“
+
+In `tests/rollladen.robot` kommt die Variable für den neuen Taster dazu:
+
+```robot
+${TASTE_STOPP}      sysbus.gpioPortC.tasteStopp
+```
+
+und zwei Testfälle:
+
+```robot
+Haelt Bei Stopp An
+    Bis Nach Unten Fahren
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
+    Loslassen                   ${TASTE_HOCH}
+    Loslassen                   ${ES_UNTEN}
+    Motor Sollte Sein           hoch=true  runter=false
+    Betaetigen                  ${TASTE_STOPP}  Steht
+    Loslassen                   ${TASTE_STOPP}
+    Motor Sollte Sein           hoch=false  runter=false
+    Betaetigen                  ${TASTE_RUNTER}  Faehrt runter
+    Loslassen                   ${TASTE_RUNTER}
+    Motor Sollte Sein           hoch=false  runter=true
+    Betaetigen                  ${TASTE_STOPP}  Steht
+    Motor Sollte Sein           hoch=false  runter=false
+
+Stopp Wird Unten Ignoriert
+    Bis Nach Unten Fahren
+    Execute Command             ${TASTE_STOPP} Press
+    Should Not Be On Uart       Zustand:  timeout=0.1
+    Loslassen                   ${TASTE_STOPP}
+    Motor Sollte Sein           hoch=false  runter=false
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
+```
+
+- **Haelt Bei Stopp An** prüft Stopp in **beiden** Fahrtrichtungen und,
+  dass man aus **Steht** weiterfahren kann. Wichtig ist das `Loslassen`
+  nach jedem `Betaetigen`: Die Flankenerkennung meldet eine Taste erst
+  wieder, wenn sie zwischendurch losgelassen war. Wer `Loslassen` vergisst,
+  wundert sich, dass der zweite Druck auf Stopp nichts tut.
+- **Stopp Wird Unten Ignoriert** prüft eine ignorierte Zelle. Ein
+  ignoriertes Ereignis erzeugt keine Ausgabe, auf die man warten könnte.
+  Deshalb prüft der Test das Gegenteil: `Should Not Be On Uart` mit
+  `timeout=0.1` stellt sicher, dass in 100 ms (virtueller Zeit) **keine**
+  Zustandsmeldung kommt. In der Zeit fragt die Firmware die Eingänge viele
+  tausend Mal ab, sie hat den Tastendruck also sicher gesehen. Ein bloßes
+  `Press` und `Release` direkt hintereinander würde dagegen auch dann
+  „bestehen“, wenn die Firmware den Druck gar nicht bemerkt hat (siehe die
+  Warnung zu `PressAndRelease` in der README).
+
+Alle Tests laufen:
+
+```text
+$ /opt/renode/renode-test excercise-001/tests/rollladen.robot
++++++ Finished test 'rollladen.Faehrt Nach Dem Einschalten Nach Unten' ... OK
++++++ Finished test 'rollladen.Haelt Am Unteren Endschalter' ... OK
++++++ Finished test 'rollladen.Faehrt Hoch Und Haelt Oben' ... OK
++++++ Finished test 'rollladen.Wechselt Die Richtung' ... OK
++++++ Finished test 'rollladen.Geht Bei Unplausiblem Endschalter In Den Fehlerzustand' ... OK
++++++ Finished test 'rollladen.Haelt Bei Stopp An' ... OK
++++++ Finished test 'rollladen.Stopp Wird Unten Ignoriert' ... OK
+Tests finished successfully :)
+```
+
+**Testet der Test wirklich etwas?** Ein Test, der nie fehlschlägt, ist
+wertlos. Gegenprobe: Zwei Zellen der Tabelle absichtlich falsch setzen
+(Fährt hoch + Stopp → Fährt hoch, Unten + Stopp → Steht). Dann schlagen
+genau die beiden neuen Tests fehl, die fünf alten bleiben grün:
+
+```text
++++++ Finished test 'rollladen.Haelt Bei Stopp An' ... failed
++++++ Finished test 'rollladen.Stopp Wird Unten Ignoriert' ... failed
+```
+
+> Bei einem Fehlschlag legt `renode-test` einen Ordner `snapshots/` mit
+> dem Zustand der Emulation an. Den kann man in Renode laden und
+> untersuchen. Er gehört nicht ins Repository.

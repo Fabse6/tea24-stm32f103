@@ -10,9 +10,9 @@
 
 namespace {
 
-/* Eingänge: alle an Port C, Pins 0..3 in der Reihenfolge von enum Ereignis */
+/* Eingänge: alle an Port C, Pins 0..4 in der Reihenfolge von enum Ereignis */
 constexpr uint32_t kEingangPort = GPIOC;
-constexpr uint16_t kEingangPins = GPIO0 | GPIO1 | GPIO2 | GPIO3;
+constexpr uint16_t kEingangPins = GPIO0 | GPIO1 | GPIO2 | GPIO3 | GPIO4;
 
 /* Ausgänge */
 constexpr uint32_t kRelaisPort = GPIOB;
@@ -78,7 +78,7 @@ uint8_t board_eingaenge_lesen()
     /* Aktiv low: gelesene 0 heißt "betätigt". Deshalb invertieren. */
     const uint16_t pegel = gpio_get(kEingangPort, kEingangPins);
     const uint16_t betaetigt = static_cast<uint16_t>(~pegel) & kEingangPins;
-    return static_cast<uint8_t>(betaetigt); // PC0..PC3 sind schon Bit 0..3
+    return static_cast<uint8_t>(betaetigt); // PC0..PC4 sind schon Bit 0..4
 }
 
 void board_motor_setzen(Motor motor)

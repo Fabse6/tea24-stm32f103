@@ -19,6 +19,10 @@ endschalterUnten: Miscellaneous.Button @ gpioPortC
     invert: true
     -> gpioPortC@3
 
+tasteStopp: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@4
+
 // Die Relais K1 und K2 bildet Renode als LEDs nach: an = Relais zieht an.
 relaisHoch: Miscellaneous.LED @ gpioPortB
 

@@ -17,6 +17,7 @@ enum Zustand : uint8_t {
     ZUSTAND_UNTEN,
     ZUSTAND_FAEHRT_HOCH,
     ZUSTAND_OBEN,
+    ZUSTAND_STEHT,         // irgendwo dazwischen angehalten (Stopp-Taste)
     ZUSTAND_FEHLER,        // unplausibler Endschalter: Motor aus, nur Reset hilft
     ANZAHL_ZUSTAENDE       // kein echter Zustand, nur die Anzahl
 };
@@ -28,6 +29,7 @@ enum Ereignis : uint8_t {
     EREIGNIS_TASTE_RUNTER,
     EREIGNIS_ENDSCHALTER_OBEN,
     EREIGNIS_ENDSCHALTER_UNTEN,
+    EREIGNIS_TASTE_STOPP,                  // PC4
     ANZAHL_EREIGNISSE,                     // kein echtes Ereignis
     EREIGNIS_KEINS = ANZAHL_EREIGNISSE     // "nichts passiert"
 };

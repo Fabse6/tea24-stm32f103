@@ -15,12 +15,13 @@ namespace {
  * RAM. Der CTest "rollladen_tabelle_in_rodata" prüft das.
  */
 const Zustand uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
-    //                    TASTE_HOCH           TASTE_RUNTER           ENDSCHALTER_OBEN       ENDSCHALTER_UNTEN
-    /* FAEHRT_RUNTER */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_UNTEN       },
-    /* UNTEN         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_UNTEN,         ZUSTAND_FEHLER,        ZUSTAND_UNTEN       },
-    /* FAEHRT_HOCH   */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER      },
-    /* OBEN          */ { ZUSTAND_OBEN,        ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER      },
-    /* FEHLER        */ { ZUSTAND_FEHLER,      ZUSTAND_FEHLER,        ZUSTAND_FEHLER,        ZUSTAND_FEHLER      },
+    //                    TASTE_HOCH           TASTE_RUNTER           ENDSCHALTER_OBEN       ENDSCHALTER_UNTEN    TASTE_STOPP
+    /* FAEHRT_RUNTER */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_UNTEN,       ZUSTAND_STEHT       },
+    /* UNTEN         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_UNTEN,         ZUSTAND_FEHLER,        ZUSTAND_UNTEN,       ZUSTAND_UNTEN       },
+    /* FAEHRT_HOCH   */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
+    /* OBEN          */ { ZUSTAND_OBEN,        ZUSTAND_FAEHRT_RUNTER, ZUSTAND_OBEN,          ZUSTAND_FEHLER,      ZUSTAND_OBEN        },
+    /* STEHT         */ { ZUSTAND_FAEHRT_HOCH, ZUSTAND_FAEHRT_RUNTER, ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_STEHT       },
+    /* FEHLER        */ { ZUSTAND_FEHLER,      ZUSTAND_FEHLER,        ZUSTAND_FEHLER,        ZUSTAND_FEHLER,      ZUSTAND_FEHLER      },
 };
 
 /*
@@ -32,6 +33,10 @@ const Zustand uebergangstabelle[ANZAHL_ZUSTAENDE][ANZAHL_EREIGNISSE] = {
  * einen Defekt hin (Kabelbruch, verklemmter Schalter, vertauschte Adern).
  * Dann hält die Steuerung den Motor an und bleibt im Fehlerzustand, bis
  * jemand nachsieht und neu startet.
+ *
+ * STEHT: Der Motor ist aus, der Rollladen steht irgendwo zwischen den
+ * Endschaltern. Spricht jetzt ein Endschalter an, hat sich etwas bewegt,
+ * das sich nicht bewegen dürfte: wie bei UNTEN/OBEN ein Fehler.
  */
 
 /* Ausgang je Zustand, ebenfalls als Tabelle im Flash. */
@@ -40,6 +45,7 @@ const Motor motor_je_zustand[ANZAHL_ZUSTAENDE] = {
     /* UNTEN         */ MOTOR_AUS,
     /* FAEHRT_HOCH   */ MOTOR_HOCH,
     /* OBEN          */ MOTOR_AUS,
+    /* STEHT         */ MOTOR_AUS,
     /* FEHLER        */ MOTOR_AUS,
 };
 
@@ -49,6 +55,7 @@ const char *const name_je_zustand[ANZAHL_ZUSTAENDE] = {
     "Unten",
     "Faehrt hoch",
     "Oben",
+    "Steht",
     "Fehler",
 };
 

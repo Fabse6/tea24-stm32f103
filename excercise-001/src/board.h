@@ -9,6 +9,7 @@
  *     PC1  Taste runter
  *     PC2  Endschalter oben
  *     PC3  Endschalter unten
+ *     PC4  Taste Stopp
  *
  *   Ausgänge
  *     PB8  Relais K1: Motor hoch
@@ -25,7 +26,7 @@
 /* Takt, GPIOs und UART einrichten. Danach sind beide Relais aus. */
 void board_init();
 
-/* Liest alle vier Eingänge. Bitnummer wie enum Ereignis, 1 = betätigt. */
+/* Liest alle fünf Eingänge. Bitnummer wie enum Ereignis, 1 = betätigt. */
 uint8_t board_eingaenge_lesen();
 
 /* Schaltet die Relais. Es ist nie mehr als ein Relais an. */

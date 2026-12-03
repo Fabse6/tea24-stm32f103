@@ -15,6 +15,7 @@ ${TASTE_HOCH}       sysbus.gpioPortC.tasteHoch
 ${TASTE_RUNTER}     sysbus.gpioPortC.tasteRunter
 ${ES_OBEN}          sysbus.gpioPortC.endschalterOben
 ${ES_UNTEN}         sysbus.gpioPortC.endschalterUnten
+${TASTE_STOPP}      sysbus.gpioPortC.tasteStopp
 ${RELAIS_HOCH}      sysbus.gpioPortB.relaisHoch
 ${RELAIS_RUNTER}    sysbus.gpioPortB.relaisRunter
 
@@ -93,3 +94,26 @@ Geht Bei Unplausiblem Endschalter In Den Fehlerzustand
     Loslassen                   ${ES_OBEN}
     Execute Command             ${TASTE_HOCH} Press
     Motor Sollte Sein           hoch=false  runter=false
+
+Haelt Bei Stopp An
+    Bis Nach Unten Fahren
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
+    Loslassen                   ${TASTE_HOCH}
+    Loslassen                   ${ES_UNTEN}
+    Motor Sollte Sein           hoch=true  runter=false
+    Betaetigen                  ${TASTE_STOPP}  Steht
+    Loslassen                   ${TASTE_STOPP}
+    Motor Sollte Sein           hoch=false  runter=false
+    Betaetigen                  ${TASTE_RUNTER}  Faehrt runter
+    Loslassen                   ${TASTE_RUNTER}
+    Motor Sollte Sein           hoch=false  runter=true
+    Betaetigen                  ${TASTE_STOPP}  Steht
+    Motor Sollte Sein           hoch=false  runter=false
+
+Stopp Wird Unten Ignoriert
+    Bis Nach Unten Fahren
+    Execute Command             ${TASTE_STOPP} Press
+    Should Not Be On Uart       Zustand:  timeout=0.1
+    Loslassen                   ${TASTE_STOPP}
+    Motor Sollte Sein           hoch=false  runter=false
+    Betaetigen                  ${TASTE_HOCH}  Faehrt hoch
