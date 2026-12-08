@@ -1,0 +1,48 @@
+// Rollladensteuerung auf dem Nucleo-F103RB
+// Bindet die Renode-Plattform des STM32F103 selbst ein und ergänzt sie.
+using "platforms/cpus/stm32f103.repl"
+
+// SysTick-Takt wie auf dem echten Board: 48 MHz (HSI-PLL) / 8 = 6 MHz.
+// Renode zählt sonst fest mit 72 MHz und ohne den Teiler /8, eine
+// Millisekunde der Firmware wäre dann nur 1/12 ms lang (siehe Übung 000).
+// Wichtig für die Totzeit beim Richtungswechsel in board.cpp.
+// Das geht nur hier über "using": Ist der NVIC einmal angelegt, lässt sich
+// der Takt nicht mehr ändern.
+nvic:
+    systickFrequency: 6000000
+
+// Taster und Endschalter an Port C. "invert: true" heißt aktiv low:
+// Nicht gedrückt liegt 1 am Pin (wie mit Pull-up), gedrückt 0.
+tasteHoch: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@0
+
+tasteRunter: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@1
+
+endschalterOben: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@2
+
+endschalterUnten: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@3
+
+tasteStopp: Miscellaneous.Button @ gpioPortC
+    invert: true
+    -> gpioPortC@4
+
+// Die Relais K1 und K2 bildet Renode als LEDs nach: an = Relais zieht an.
+relaisHoch: Miscellaneous.LED @ gpioPortB
+
+relaisRunter: Miscellaneous.LED @ gpioPortB
+
+ld2: Miscellaneous.LED @ gpioPortA
+
+gpioPortB:
+    8 -> relaisHoch@0
+    9 -> relaisRunter@0
+
+gpioPortA:
+    5 -> ld2@0
